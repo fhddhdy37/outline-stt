@@ -1,0 +1,110 @@
+name: outline-selfhost
+
+services:
+  outline:
+    image: ${OUTLINE_IMAGE:-docker.getoutline.com/outlinewiki/outline:latest}
+    env_file:
+      - ./outline.env
+    expose:
+      - "3000"
+    volumes:
+      - outline_data:/var/lib/outline/data
+      - ./patches/outline/server-index.js:/opt/outline/build/server/index.js:ro
+      - ./patches/outline/email-auth.js:/opt/outline/build/plugins/email/server/auth/email.js:ro
+      - ./patches/outline/Login.DXnfQebr.js:/opt/outline/build/app/assets/Login.DXnfQebr.js:ro
+    depends_on:
+      outline-db:
+        condition: service_healthy
+      outline-redis:
+        condition: service_healthy
+      outline-mailpit:
+        condition: service_started
+    restart: unless-stopped
+
+  outline-db:
+    image: ${POSTGRES_IMAGE:-postgres:16-alpine}
+    env_file:
+      - ./outline.env
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-outline}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-outline}
+      POSTGRES_DB: ${POSTGRES_DB:-outline}
+    volumes:
+      - outline_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  outline-redis:
+    image: ${REDIS_IMAGE:-redis:7-alpine}
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - outline_redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  outline-mailpit:
+    image: ${MAILPIT_IMAGE:-axllent/mailpit:latest}
+    ports:
+      - target: 8025
+        published: ${MAILPIT_HTTP_PORT:-8026}
+        protocol: tcp
+    expose:
+      - "1025"
+    restart: unless-stopped
+
+  stt:
+    build: ./stt-server
+    environment:
+      # qwen3-asr (Qwen3-ASR-1.7B, Korean-optimized inference params) or whisper.
+      STT_ENGINE: ${STT_ENGINE:-qwen3-asr}
+      QWEN_MODEL: ${QWEN_MODEL:-Qwen/Qwen3-ASR-1.7B}
+      WHISPER_MODEL: ${WHISPER_MODEL:-large-v3-turbo}
+      WHISPER_DEVICE: ${WHISPER_DEVICE:-auto}
+      WHISPER_COMPUTE: ${WHISPER_COMPUTE:-default}
+    volumes:
+      - stt_models:/root/.cache/huggingface
+    expose:
+      - "8765"
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    restart: unless-stopped
+
+  gateway:
+    image: ${CADDY_IMAGE:-caddy:2-alpine}
+    env_file:
+      - ./outline.env
+    ports:
+      - target: 80
+        published: ${HTTP_PORT:-8081}
+        protocol: tcp
+      - target: 443
+        published: ${HTTPS_PORT:-8444}
+        protocol: tcp
+    volumes:
+      - ./gateway/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - outline
+    restart: unless-stopped
+
+volumes:
+  outline_data:
+  outline_pgdata:
+  outline_redisdata:
+  stt_models:
+  caddy_data:
+  caddy_config:
