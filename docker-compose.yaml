@@ -63,8 +63,14 @@ services:
   stt:
     build: ./stt-server
     environment:
-      # qwen3-asr (Qwen3-ASR-1.7B, Korean-optimized inference params) or whisper.
+      # Final (committed line) engine: qwen3-asr (Korean-optimized) or whisper.
       STT_ENGINE: ${STT_ENGINE:-qwen3-asr}
+      # Hybrid streaming: interim "partial" passes run on the fast engine while a
+      # speaker keeps talking; the final commits on the accurate one. Set
+      # STT_PARTIALS=0 to disable interim results and commit only on pause.
+      STT_PARTIALS: ${STT_PARTIALS:-1}
+      STT_PARTIAL_ENGINE: ${STT_PARTIAL_ENGINE:-whisper}
+      STT_PARTIAL_INTERVAL_MS: ${STT_PARTIAL_INTERVAL_MS:-900}
       QWEN_MODEL: ${QWEN_MODEL:-Qwen/Qwen3-ASR-1.7B}
       WHISPER_MODEL: ${WHISPER_MODEL:-large-v3-turbo}
       WHISPER_DEVICE: ${WHISPER_DEVICE:-auto}
