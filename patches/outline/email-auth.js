@@ -106,9 +106,15 @@ function escapeHtml(value) {
 async function sendSimpleSigninEmail({ to, token, teamUrl, client, verificationCode }) {
     const transporter = _nodemailer.default.createTransport(simpleSmtpOptions());
     const link = token ? teamUrl + "/auth/email.callback?token=" + encodeURIComponent(token) + "&client=" + encodeURIComponent(client || "web") : undefined;
+    // The visible button points at the desktop-first launcher (see the
+    // /desktop-login route in server/index.js) which tries to open the Electron
+    // client via the outline-electron:// deep link and falls back to the browser
+    // login (`link`) when the app is not installed. `link` itself stays the
+    // guaranteed browser-only path used by the plaintext and copy-paste fallback.
+    const appLink = token ? teamUrl + "/desktop-login?token=" + encodeURIComponent(token) + "&client=" + encodeURIComponent(client || "web") : undefined;
     const subject = token ? "Outline login link" : "Outline sign-in code";
     const headerLogo = '<img alt="Outline" src="cid:header-image" height="48" width="48" style="display:block;border:0;outline:none;text-decoration:none" />';
-    const button = link ? '<a href="' + escapeHtml(link) + '" style="display:inline-block;padding:10px 20px;color:#fff;background:#000;border:1px solid #000;border-radius:4px;font-weight:500;text-decoration:none">로그인</a>' : "";
+    const button = appLink ? '<a href="' + escapeHtml(appLink) + '" style="display:inline-block;padding:10px 20px;color:#fff;background:#000;border:1px solid #000;border-radius:4px;font-weight:500;text-decoration:none">로그인</a>' : "";
     const text = token
         ? "Open this Outline login link:\n\n" + link + "\n\nThis link expires in 10 minutes."
         : "Enter this Outline verification code:\n\n" + verificationCode + "\n\nOpen Outline here: " + teamUrl;
