@@ -196,40 +196,60 @@ def resample_to_16k(audio: np.ndarray, sample_rate: int) -> np.ndarray:
     return np.interp(positions, np.arange(len(audio)), audio).astype(np.float32)
 
 
+# Fixed speaker label per capture channel. "system" stays a single "상대" until
+# acoustic diarization (Phase B) splits it into 화자 N; "mixed" (legacy single
+# channel) carries no speaker label at all.
+SPEAKER_BY_SOURCE = {"mic": "나", "system": "상대"}
+
+
 class Session:
     """Per-connection state: VAD ingestion is decoupled from transcription by a
     background worker so audio never stalls while a segment is transcribed.
 
-    Finals are queued in order; partials are coalesced (only the most recent
-    snapshot matters) and yield priority to finals so a committed line is never
-    overwritten by a stale interim of the same utterance.
+    Audio may arrive as several interleaved channels (e.g. mic + system). Each
+    channel gets its own VAD assembler and a fixed source/speaker label so "나"
+    and "상대" are separated for free. Finals are queued in order; partials are
+    coalesced per channel (latest snapshot wins) and yield priority to finals so
+    a committed line is never overwritten by a stale interim.
     """
 
-    def __init__(self, websocket, sample_rate: int, language: str | None):
+    def __init__(self, websocket, sample_rate: int, language: str | None, layout: list[str]):
         self.websocket = websocket
         self.sample_rate = sample_rate
         self.language = language
-        self.assembler = SegmentAssembler(sample_rate)
-        self._finals: collections.deque = collections.deque()
-        self._partial = None  # (audio, start_ms, end_ms, uid)
+        self.layout = layout
+        self.channels = len(layout)
+        self.assemblers = [SegmentAssembler(sample_rate) for _ in layout]
+        self._finals: collections.deque = collections.deque()  # (ch, audio, s, e, uid)
+        self._partials: dict = {}  # ch -> (audio, s, e, uid); one pending per channel
         self._wake = asyncio.Event()
         self._busy = False
         self._closed = False
         self._worker = asyncio.create_task(self._run())
 
     def feed(self, pcm: np.ndarray) -> None:
-        for event in self.assembler.push(pcm):
-            self._submit(event)
+        if self.channels == 1:
+            for event in self.assemblers[0].push(pcm):
+                self._submit(0, event)
+            return
+        # De-interleave: frames arrive as [c0,c1,...,c0,c1,...]; split per channel.
+        usable = (len(pcm) // self.channels) * self.channels
+        frames = pcm[:usable].reshape(-1, self.channels)
+        for ch in range(self.channels):
+            channel_pcm = np.ascontiguousarray(frames[:, ch])
+            for event in self.assemblers[ch].push(channel_pcm):
+                self._submit(ch, event)
 
-    def _submit(self, event) -> None:
+    def _submit(self, ch: int, event) -> None:
         kind, audio, start_ms, end_ms, uid = event
         if kind == "final":
             # A closing utterance supersedes its own pending interim.
-            if self._partial is not None and self._partial[3] == uid:
-                self._partial = None
-            self._finals.append((audio, start_ms, end_ms, uid))
+            pending = self._partials.get(ch)
+            if pending is not None and pending[3] == uid:
+                del self._partials[ch]
+            self._finals.append((ch, audio, start_ms, end_ms, uid))
         else:
-            self._partial = (audio, start_ms, end_ms, uid)  # coalesce: latest wins
+            self._partials[ch] = (audio, start_ms, end_ms, uid)  # coalesce: latest wins
         self._wake.set()
 
     async def _run(self) -> None:
@@ -237,17 +257,17 @@ class Session:
             while not self._closed:
                 await self._wake.wait()
                 self._wake.clear()
-                while self._finals or self._partial is not None:
+                while self._finals or self._partials:
                     if self._finals:
-                        item = self._finals.popleft()
+                        ch, audio, start_ms, end_ms, uid = self._finals.popleft()
                         kind = "final"
                     else:
-                        item = self._partial
-                        self._partial = None
+                        ch = next(iter(self._partials))
+                        audio, start_ms, end_ms, uid = self._partials.pop(ch)
                         kind = "partial"
                     self._busy = True
                     try:
-                        await self._emit(kind, item)
+                        await self._emit(ch, kind, (audio, start_ms, end_ms, uid))
                     finally:
                         self._busy = False
         except websockets.ConnectionClosed:
@@ -255,8 +275,9 @@ class Session:
         except Exception:
             log.exception("session worker crashed")
 
-    async def _emit(self, kind: str, item) -> None:
+    async def _emit(self, ch: int, kind: str, item) -> None:
         audio, start_ms, end_ms, uid = item
+        source = self.layout[ch]
         pcm = resample_to_16k(audio.astype(np.float32) / 32768.0, self.sample_rate)
         try:
             text, confidence = await run_transcribe(kind, pcm, self.language)
@@ -266,23 +287,31 @@ class Session:
             return
         if not text:
             return
+        # Namespace utterance ids per source so mic/system never collide.
+        uid_str = f"utt-{uid}" if source == "mixed" else f"{source}-utt-{uid}"
         payload = {
             "type": "segment" if kind == "final" else "partial",
-            "id": f"utt-{uid}",
+            "id": uid_str,
             "text": text,
             "startMs": start_ms,
             "endMs": end_ms,
         }
+        if source != "mixed":
+            payload["source"] = source
+            speaker = SPEAKER_BY_SOURCE.get(source)
+            if speaker is not None:
+                payload["speaker"] = speaker
         if kind == "final" and confidence is not None:
             payload["confidence"] = round(confidence, 3)
         await self.websocket.send(json.dumps(payload, ensure_ascii=False))
 
     async def flush_and_drain(self) -> None:
-        for event in self.assembler.flush():
-            self._submit(event)
+        for ch, assembler in enumerate(self.assemblers):
+            for event in assembler.flush():
+                self._submit(ch, event)
         self._wake.set()
         # Wait for the tail finals to be transcribed and sent before "done".
-        while self._finals or self._partial is not None or self._busy:
+        while self._finals or self._partials or self._busy:
             await asyncio.sleep(0.03)
 
     async def aclose(self) -> None:
@@ -320,9 +349,14 @@ async def handle_connection(websocket):
             if control.get("type") == "start":
                 sample_rate = int(control.get("sampleRate", 16000))
                 language = control.get("language") or None
+                channels = int(control.get("channels", 1))
+                layout = control.get("layout")
+                if not isinstance(layout, list) or len(layout) != channels:
+                    # Legacy single-channel clients send mixed audio, no labels.
+                    layout = ["mixed"] if channels == 1 else [f"ch{i}" for i in range(channels)]
                 if session is not None:
                     await session.aclose()
-                session = Session(websocket, sample_rate, language)
+                session = Session(websocket, sample_rate, language, layout)
                 await websocket.send(
                     json.dumps({"type": "ready", "model": "whisper+qwen", "device": "cuda"})
                 )
