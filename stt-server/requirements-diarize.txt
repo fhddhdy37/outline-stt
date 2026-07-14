@@ -1,0 +1,8 @@
+# Pinned to a mutually-compatible pyannote 3.x stack. Newer torchaudio removed
+# AudioMetaData/list_audio_backends and newer huggingface_hub removed the
+# use_auth_token kwarg that pyannote 3.x still passes internally.
+torch==2.5.1
+torchaudio==2.5.1
+huggingface_hub<0.26
+pyannote.audio==3.1.1
+numpy>=1.26,<2

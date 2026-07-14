@@ -82,6 +82,95 @@ async def run_transcribe(
     return await asyncio.to_thread(_post_transcribe, url, audio, language, kind != "final")
 
 
+# ---------------------------------------------------------------------------
+# Speaker diarization of the system-audio channel ("상대" → 화자 N).
+# ---------------------------------------------------------------------------
+STT_DIARIZE_URL = os.environ.get("STT_DIARIZE_URL", "").strip()
+DIARIZE_ENABLED = bool(STT_DIARIZE_URL)
+DIARIZE_SIM_THRESHOLD = float(os.environ.get("STT_DIARIZE_SIM_THRESHOLD", "0.55"))
+DIARIZE_MAX_SECONDS = int(os.environ.get("STT_DIARIZE_MAX_SECONDS", "5400"))
+DIARIZE_TIMEOUT = float(os.environ.get("STT_DIARIZE_TIMEOUT", "300"))
+
+
+def _post_diarize_bytes(url: str, audio: np.ndarray, timeout: float):
+    data = np.ascontiguousarray(audio, dtype="<f4").tobytes()
+    request = urllib.request.Request(
+        url, data=data, method="POST", headers={"Content-Type": "application/octet-stream"}
+    )
+    with urllib.request.urlopen(request, timeout=timeout) as response:
+        return json.loads(response.read().decode("utf-8"))
+
+
+async def run_embed(audio: np.ndarray) -> np.ndarray:
+    obj = await asyncio.to_thread(
+        _post_diarize_bytes, STT_DIARIZE_URL + "/embed", audio, BACKEND_TIMEOUT
+    )
+    return np.asarray(obj.get("embedding", []), dtype=np.float32)
+
+
+async def run_diarize(audio: np.ndarray) -> list:
+    obj = await asyncio.to_thread(
+        _post_diarize_bytes, STT_DIARIZE_URL + "/diarize", audio, DIARIZE_TIMEOUT
+    )
+    return obj.get("turns", [])
+
+
+def _normalize(vector: np.ndarray) -> np.ndarray:
+    norm = float(np.linalg.norm(vector))
+    return vector / norm if norm > 1e-9 else vector
+
+
+class OnlineDiarizer:
+    """Incremental speaker clustering for live labels: assign each utterance
+    embedding to the nearest running centroid, or open a new speaker if none is
+    close enough. Provisional — the offline pass on stop is authoritative."""
+
+    def __init__(self, threshold: float):
+        self.threshold = threshold
+        self.centroids: list[np.ndarray] = []
+        self.counts: list[int] = []
+
+    def assign(self, embedding: np.ndarray) -> int:
+        emb = _normalize(np.asarray(embedding, dtype=np.float32))
+        if emb.size == 0:
+            return 0
+        best, best_sim = -1, -1.0
+        for i, centroid in enumerate(self.centroids):
+            sim = float(np.dot(emb, centroid))
+            if sim > best_sim:
+                best_sim, best = sim, i
+        if best >= 0 and best_sim >= self.threshold:
+            self.counts[best] += 1
+            updated = self.centroids[best] + (emb - self.centroids[best]) / self.counts[best]
+            self.centroids[best] = _normalize(updated)
+            return best
+        self.centroids.append(emb)
+        self.counts.append(1)
+        return len(self.centroids) - 1
+
+
+def map_utterances_to_speakers(utterances: list, turns: list) -> dict:
+    """Relabel each system utterance by the diarization turn it overlaps most,
+    numbering speakers 화자 1.. in order of first appearance in time."""
+    if not turns:
+        return {}
+    order: dict = {}
+    for turn in sorted(turns, key=lambda t: t["start"]):
+        if turn["speaker"] not in order:
+            order[turn["speaker"]] = f"화자 {len(order) + 1}"
+    labels: dict = {}
+    for utt in utterances:
+        start_s, end_s = utt["startMs"] / 1000.0, utt["endMs"] / 1000.0
+        best_turn, best_overlap = None, 0.0
+        for turn in turns:
+            overlap = min(end_s, turn["end"]) - max(start_s, turn["start"])
+            if overlap > best_overlap:
+                best_overlap, best_turn = overlap, turn
+        if best_turn is not None:
+            labels[utt["id"]] = order[best_turn["speaker"]]
+    return labels
+
+
 class SegmentAssembler:
     """Accumulates PCM and yields VAD events.
 
@@ -225,6 +314,16 @@ class Session:
         self._wake = asyncio.Event()
         self._busy = False
         self._closed = False
+        # Diarization state (system channel only).
+        self.system_ch = layout.index("system") if "system" in layout else None
+        self.diarizer = (
+            OnlineDiarizer(DIARIZE_SIM_THRESHOLD)
+            if DIARIZE_ENABLED and self.system_ch is not None
+            else None
+        )
+        self.system_pcm16k: list[np.ndarray] = []  # whole system timeline, for offline pass
+        self.system_utterances: list[dict] = []  # finals eligible for relabel
+        self.diarize_overflow = False
         self._worker = asyncio.create_task(self._run())
 
     def feed(self, pcm: np.ndarray) -> None:
@@ -237,8 +336,21 @@ class Session:
         frames = pcm[:usable].reshape(-1, self.channels)
         for ch in range(self.channels):
             channel_pcm = np.ascontiguousarray(frames[:, ch])
+            if self.diarizer is not None and ch == self.system_ch:
+                self._buffer_system(channel_pcm)
             for event in self.assemblers[ch].push(channel_pcm):
                 self._submit(ch, event)
+
+    def _buffer_system(self, channel_pcm: np.ndarray) -> None:
+        """Keep the whole system-channel timeline (16 kHz) for the offline pass."""
+        if self.diarize_overflow:
+            return
+        audio16k = resample_to_16k(channel_pcm.astype(np.float32), self.sample_rate)
+        self.system_pcm16k.append(audio16k.astype(np.int16))
+        total = sum(len(a) for a in self.system_pcm16k)
+        if total > DIARIZE_MAX_SECONDS * 16000:
+            self.diarize_overflow = True
+            log.warning("diarization buffer cap reached; offline relabel disabled this session")
 
     def _submit(self, ch: int, event) -> None:
         kind, audio, start_ms, end_ms, uid = event
@@ -289,6 +401,20 @@ class Session:
             return
         # Namespace utterance ids per source so mic/system never collide.
         uid_str = f"utt-{uid}" if source == "mixed" else f"{source}-utt-{uid}"
+
+        speaker = SPEAKER_BY_SOURCE.get(source)
+        if source == "system" and kind == "final" and self.diarizer is not None:
+            # Live provisional label from incremental clustering; the offline
+            # pass on stop corrects it via a relabel message.
+            try:
+                embedding = await run_embed(pcm)
+                speaker = f"화자 {self.diarizer.assign(embedding) + 1}"
+            except Exception as error:
+                log.warning("embed failed: %s", error)  # keep generic "상대"
+            self.system_utterances.append(
+                {"id": uid_str, "startMs": start_ms, "endMs": end_ms}
+            )
+
         payload = {
             "type": "segment" if kind == "final" else "partial",
             "id": uid_str,
@@ -298,12 +424,34 @@ class Session:
         }
         if source != "mixed":
             payload["source"] = source
-            speaker = SPEAKER_BY_SOURCE.get(source)
             if speaker is not None:
                 payload["speaker"] = speaker
         if kind == "final" and confidence is not None:
             payload["confidence"] = round(confidence, 3)
         await self.websocket.send(json.dumps(payload, ensure_ascii=False))
+
+    async def finalize_diarization(self) -> None:
+        """After stop: run the full-recording diarization on the system channel
+        and send a relabel mapping so committed 화자 N labels get corrected."""
+        if self.diarizer is None or self.diarize_overflow:
+            return
+        if not self.system_utterances or not self.system_pcm16k:
+            return
+        full = np.concatenate(self.system_pcm16k).astype(np.float32) / 32768.0
+        try:
+            turns = await run_diarize(full)
+        except Exception as error:
+            log.warning("offline diarize failed: %s", error)
+            return
+        labels = map_utterances_to_speakers(self.system_utterances, turns)
+        if not labels:
+            return
+        try:
+            await self.websocket.send(
+                json.dumps({"type": "relabel", "labels": labels}, ensure_ascii=False)
+            )
+        except websockets.ConnectionClosed:
+            pass
 
     async def flush_and_drain(self) -> None:
         for ch, assembler in enumerate(self.assemblers):
@@ -363,9 +511,14 @@ async def handle_connection(websocket):
             elif control.get("type") == "stop":
                 if session is not None:
                     await session.flush_and_drain()
+                    # Transcription is complete; signal done before the (slower)
+                    # offline diarization, then relabel when it finishes.
+                    await websocket.send(json.dumps({"type": "done"}))
+                    await session.finalize_diarization()
                     await session.aclose()
                     session = None
-                await websocket.send(json.dumps({"type": "done"}))
+                else:
+                    await websocket.send(json.dumps({"type": "done"}))
     except websockets.ConnectionClosed:
         pass
     finally:
