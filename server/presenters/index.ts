@@ -2,6 +2,7 @@ import presentApiKey from "./apiKey";
 import presentAttachment from "./attachment";
 import presentAuthenticationProvider from "./authenticationProvider";
 import presentAvailableTeam from "./availableTeam";
+import presentCalendarEvent from "./calendarEvent";
 import presentCollection from "./collection";
 import presentComment from "./comment";
 import presentDocument, { presentDocuments } from "./document";
@@ -40,6 +41,7 @@ export {
   presentAttachment,
   presentAuthenticationProvider,
   presentAvailableTeam,
+  presentCalendarEvent,
   presentCollection,
   presentComment,
   presentDocument,

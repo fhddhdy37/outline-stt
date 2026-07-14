@@ -15,6 +15,7 @@ import useQueryNotices from "~/hooks/useQueryNotices";
 import lazy from "~/utils/lazyWithRetry";
 import {
   archivePath,
+  calendarPath,
   draftsPath,
   homePath,
   searchPath,
@@ -28,6 +29,7 @@ import env from "~/env";
 
 const SettingsRoutes = lazy(() => import("./settings"));
 const Archive = lazy(() => import("~/scenes/Archive"));
+const Calendar = lazy(() => import("~/scenes/Calendar"));
 const Collection = lazy(() => import("~/scenes/Collection"));
 const Document = lazy(() => import("~/scenes/Document"));
 const Drafts = lazy(() => import("~/scenes/Drafts"));
@@ -79,6 +81,7 @@ function AuthenticatedRoutes() {
               <Route exact path={trashPath()} component={Trash} />
             )}
             <Route path={`${homePath()}/:tab?`} component={Home} />
+            <Route exact path={calendarPath()} component={Calendar} />
             <Redirect from="/dashboard" to={homePath()} />
             <Redirect exact from="/starred" to={homePath()} />
             <Redirect exact from="/templates" to={settingsPath("templates")} />
