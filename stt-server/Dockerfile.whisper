@@ -1,0 +1,23 @@
+# faster-whisper backend (ctranslate2, CUDA 12). Isolated from torch so the
+# CUDA-12 cuDNN it needs is the only cuDNN in the process.
+FROM python:3.12-slim
+
+WORKDIR /app
+
+COPY requirements-whisper.txt .
+# nvidia pip wheels provide cuBLAS/cuDNN (CUDA 12) for ctranslate2 GPU inference;
+# the driver itself comes from the host via the nvidia container runtime.
+RUN pip install --no-cache-dir -r requirements-whisper.txt \
+    nvidia-cublas-cu12 "nvidia-cudnn-cu12==9.*"
+
+# Make the pip-provided CUDA 12 libraries visible to ctranslate2.
+ENV LD_LIBRARY_PATH=/usr/local/lib/python3.12/site-packages/nvidia/cublas/lib:/usr/local/lib/python3.12/site-packages/nvidia/cudnn/lib
+
+COPY engines.py backend.py .
+
+ENV STT_BACKEND=whisper
+ENV STT_BACKEND_PORT=8766
+
+EXPOSE 8766
+
+CMD ["python", "backend.py"]

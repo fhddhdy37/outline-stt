@@ -60,25 +60,61 @@ services:
       - "1025"
     restart: unless-stopped
 
+  # Engine-free orchestrator. Client-facing WebSocket + VAD; routes partials to
+  # the whisper backend and finals to the qwen backend. No GPU, so a backend
+  # native crash never drops client connections here.
   stt:
-    build: ./stt-server
+    build:
+      context: ./stt-server
+      dockerfile: Dockerfile.orchestrator
     environment:
-      # Final (committed line) engine: qwen3-asr (Korean-optimized) or whisper.
-      STT_ENGINE: ${STT_ENGINE:-qwen3-asr}
-      # Hybrid streaming: interim "partial" passes run on the fast engine while a
-      # speaker keeps talking; the final commits on the accurate one. Set
-      # STT_PARTIALS=0 to disable interim results and commit only on pause.
+      # Interim streaming: partials while a speaker talks, final commits on pause.
+      # STT_PARTIALS=0 disables interim results (commit only on pause).
       STT_PARTIALS: ${STT_PARTIALS:-1}
-      STT_PARTIAL_ENGINE: ${STT_PARTIAL_ENGINE:-whisper}
       STT_PARTIAL_INTERVAL_MS: ${STT_PARTIAL_INTERVAL_MS:-900}
-      QWEN_MODEL: ${QWEN_MODEL:-Qwen/Qwen3-ASR-1.7B}
+      STT_WHISPER_URL: http://stt-whisper:8766/transcribe
+      STT_QWEN_URL: http://stt-qwen:8767/transcribe
+    expose:
+      - "8765"
+    depends_on:
+      - stt-whisper
+      - stt-qwen
+    restart: unless-stopped
+
+  # Fast interim engine (faster-whisper / ctranslate2, CUDA 12), isolated process.
+  stt-whisper:
+    build:
+      context: ./stt-server
+      dockerfile: Dockerfile.whisper
+    environment:
       WHISPER_MODEL: ${WHISPER_MODEL:-large-v3-turbo}
       WHISPER_DEVICE: ${WHISPER_DEVICE:-auto}
       WHISPER_COMPUTE: ${WHISPER_COMPUTE:-default}
     volumes:
       - stt_models:/root/.cache/huggingface
     expose:
-      - "8765"
+      - "8766"
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    restart: unless-stopped
+
+  # Accurate committed engine (Qwen3-ASR / torch, CUDA 13), isolated process.
+  stt-qwen:
+    build:
+      context: ./stt-server
+      dockerfile: Dockerfile.qwen
+    environment:
+      QWEN_MODEL: ${QWEN_MODEL:-Qwen/Qwen3-ASR-1.7B}
+      QWEN_MAX_NEW_TOKENS: ${QWEN_MAX_NEW_TOKENS:-512}
+    volumes:
+      - stt_models:/root/.cache/huggingface
+    expose:
+      - "8767"
     deploy:
       resources:
         reservations:

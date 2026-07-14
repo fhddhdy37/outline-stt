@@ -1,4 +1,12 @@
-"""Self-hosted realtime transcription server for the Outline Electron client.
+"""Realtime transcription orchestrator for the Outline Electron client.
+
+This process is engine-free: it holds the client WebSocket, runs the energy VAD,
+and routes each segment to a per-engine HTTP backend — interim "partial" passes
+to the fast whisper backend, committed "segment" finals to the accurate Qwen
+backend. Keeping the ML runtimes in separate backend containers isolates their
+conflicting CUDA/cuDNN stacks (a shared process crashed with native memory
+corruption) and means a backend crash returns an error for one segment instead
+of dropping every client's connection.
 
 Protocol (WebSocket, any path):
   client -> server
@@ -7,22 +15,11 @@ Protocol (WebSocket, any path):
     text  {"type": "stop"}
   server -> client
     text  {"type": "ready", "model": "...", "device": "..."}
-    text  {"type": "partial", "id": "utt-N", "text": "...",
-           "startMs": 0, "endMs": 0}
-    text  {"type": "segment", "id": "utt-N", "text": "...",
-           "startMs": 0, "endMs": 0, "confidence": 0.0}
+    text  {"type": "partial", "id": "utt-N", "text": "...", "startMs":0, "endMs":0}
+    text  {"type": "segment", "id": "utt-N", "text": "...", "startMs":0, "endMs":0,
+           "confidence": 0.0}
     text  {"type": "done"}
     text  {"type": "error", "message": "..."}
-
-Segmentation is a simple energy-based VAD. While a speaker keeps talking the
-server re-transcribes the growing utterance every PARTIAL_INTERVAL_MS and emits
-a "partial" (interim, share the utterance id so the client replaces it in
-place). When the utterance closes after SILENCE_MS of quiet (or MAX_SEGMENT_MS)
-it emits a "segment" (final) with the same id — that is the point the client
-commits a hyphen bullet.
-
-Partials and finals may run on different engines (hybrid mode): a fast engine
-for the frequent interim passes and an accurate engine for the committed line.
 """
 
 import asyncio
@@ -31,29 +28,19 @@ import http
 import json
 import logging
 import os
+import urllib.error
+import urllib.request
 
 import numpy as np
 import websockets
 
-# Final (committed) engine: "whisper" (faster-whisper) or "qwen3-asr".
-ENGINE = os.environ.get("STT_ENGINE", "whisper")
+# Per-engine HTTP backends.
+WHISPER_URL = os.environ.get("STT_WHISPER_URL", "http://stt-whisper:8766/transcribe")
+QWEN_URL = os.environ.get("STT_QWEN_URL", "http://stt-qwen:8767/transcribe")
+BACKEND_TIMEOUT = float(os.environ.get("STT_BACKEND_TIMEOUT", "30"))
 
-# Interim (partial) engine — runs the frequent re-transcription passes while a
-# speaker is still talking, so it should be the fast one. Set equal to ENGINE to
-# reuse a single model. Ignored when partials are disabled.
-PARTIAL_ENGINE = os.environ.get("STT_PARTIAL_ENGINE", "whisper")
 PARTIALS_ENABLED = os.environ.get("STT_PARTIALS", "1").lower() not in ("0", "false", "no")
 PARTIAL_INTERVAL_MS = int(os.environ.get("STT_PARTIAL_INTERVAL_MS", "900"))
-
-MODEL_NAME = os.environ.get("WHISPER_MODEL", "large-v3-turbo")
-DEVICE = os.environ.get("WHISPER_DEVICE", "auto")
-COMPUTE_TYPE = os.environ.get("WHISPER_COMPUTE", "default")
-
-QWEN_MODEL = os.environ.get("QWEN_MODEL", "Qwen/Qwen3-ASR-1.7B")
-# Defaults follow "Inference Parameter Optimization of Qwen3-ASR across
-# Multiple Korean Speech Corpora" (Park & Kim, Hanshin Univ., IEIE 2026):
-# language=korean, max_new_tokens=512, temperature=0.0, repetition_penalty=1.0.
-QWEN_MAX_NEW_TOKENS = int(os.environ.get("QWEN_MAX_NEW_TOKENS", "512"))
 
 PORT = int(os.environ.get("STT_PORT", "8765"))
 
@@ -68,110 +55,31 @@ PRE_ROLL_MS = int(os.environ.get("STT_PRE_ROLL_MS", "300"))
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("stt")
 
-# Model inference is not reentrant; serialize every pass through one lock so
-# hybrid partial/final engines never run on the GPU at the same time.
-inference_lock = asyncio.Lock()
 
-
-class WhisperEngine:
-    name = f"faster-whisper/{MODEL_NAME}"
-
-    def load(self) -> None:
-        from faster_whisper import WhisperModel
-
-        self._model = WhisperModel(MODEL_NAME, device=DEVICE, compute_type=COMPUTE_TYPE)
-
-    def transcribe(
-        self, audio: np.ndarray, language: str | None, quick: bool = False
-    ) -> tuple[str, float | None]:
-        # Interim passes favour latency (greedy, no extra VAD); the committed
-        # pass favours quality (beam search + VAD trimming).
-        segments, _info = self._model.transcribe(
-            audio,
-            language=language or None,
-            beam_size=1 if quick else 5,
-            vad_filter=not quick,
-            condition_on_previous_text=False,
-        )
-        texts: list[str] = []
-        probs: list[float] = []
-        for segment in segments:
-            text = segment.text.strip()
-            if text:
-                texts.append(text)
-                probs.append(float(np.exp(segment.avg_logprob)))
-        joined = " ".join(texts).strip()
-        confidence = float(np.mean(probs)) if probs else 0.0
-        return joined, confidence
-
-
-class QwenAsrEngine:
-    name = f"qwen3-asr/{QWEN_MODEL}"
-
-    # Qwen3-ASR takes full language names in its transcription prompt.
-    LANGUAGE_NAMES = {
-        "ko": "Korean",
-        "en": "English",
-        "ja": "Japanese",
-        "zh": "Chinese",
-    }
-
-    def load(self) -> None:
-        import torch
-        from qwen_asr import Qwen3ASRModel
-
-        self._model = Qwen3ASRModel.from_pretrained(
-            QWEN_MODEL,
-            dtype=torch.bfloat16,
-            device_map="cuda:0" if torch.cuda.is_available() else "cpu",
-            max_new_tokens=QWEN_MAX_NEW_TOKENS,
-        )
-
-        # qwen-asr only exposes max_new_tokens; pin the remaining optimal
-        # inference parameters on the HF generation config (temperature=0.0
-        # means greedy decoding, i.e. do_sample=False).
-        generation_config = getattr(getattr(self._model, "model", None), "generation_config", None)
-        if generation_config is not None:
-            generation_config.do_sample = False
-            generation_config.temperature = None
-            generation_config.top_p = None
-            generation_config.top_k = None
-            generation_config.repetition_penalty = 1.0
-            log.info(
-                "qwen3-asr generation: greedy (temperature=0), repetition_penalty=1.0, max_new_tokens=%d",
-                QWEN_MAX_NEW_TOKENS,
-            )
-        else:
-            log.warning("could not pin generation config; using model defaults")
-
-    def transcribe(
-        self, audio: np.ndarray, language: str | None, quick: bool = False
-    ) -> tuple[str, float | None]:
-        # Qwen3-ASR exposes no cheap decode path; quick is accepted for a common
-        # engine interface but does not change inference.
-        language_name = self.LANGUAGE_NAMES.get((language or "").lower())
-        results = self._model.transcribe(audio=(audio, 16000), language=language_name)
-        text = results[0].text.strip() if results else ""
-        return text, None
-
-
-def make_engine(name: str):
-    return QwenAsrEngine() if name == "qwen3-asr" else WhisperEngine()
-
-
-final_engine = make_engine(ENGINE)
-if PARTIALS_ENABLED:
-    # Reuse the same instance when both roles want the same engine.
-    partial_engine = final_engine if PARTIAL_ENGINE == ENGINE else make_engine(PARTIAL_ENGINE)
-else:
-    partial_engine = None
+def _post_transcribe(url: str, audio: np.ndarray, language: str | None, quick: bool):
+    data = np.ascontiguousarray(audio, dtype="<f4").tobytes()
+    request = urllib.request.Request(
+        url,
+        data=data,
+        method="POST",
+        headers={
+            "Content-Type": "application/octet-stream",
+            "X-Language": language or "",
+            "X-Quick": "1" if quick else "0",
+        },
+    )
+    with urllib.request.urlopen(request, timeout=BACKEND_TIMEOUT) as response:
+        payload = json.loads(response.read().decode("utf-8"))
+    return payload.get("text", ""), payload.get("confidence")
 
 
 async def run_transcribe(
-    engine, audio: np.ndarray, language: str | None, quick: bool
+    kind: str, audio: np.ndarray, language: str | None
 ) -> tuple[str, float | None]:
-    async with inference_lock:
-        return await asyncio.to_thread(engine.transcribe, audio, language, quick)
+    # Different backends run in different processes, so partial (whisper) and
+    # final (qwen) requests are free to proceed in parallel — no shared lock.
+    url = QWEN_URL if kind == "final" else WHISPER_URL
+    return await asyncio.to_thread(_post_transcribe, url, audio, language, kind != "final")
 
 
 class SegmentAssembler:
@@ -289,7 +197,7 @@ def resample_to_16k(audio: np.ndarray, sample_rate: int) -> np.ndarray:
 
 
 class Session:
-    """Per-connection state: VAD ingestion is decoupled from inference by a
+    """Per-connection state: VAD ingestion is decoupled from transcription by a
     background worker so audio never stalls while a segment is transcribed.
 
     Finals are queued in order; partials are coalesced (only the most recent
@@ -349,20 +257,12 @@ class Session:
 
     async def _emit(self, kind: str, item) -> None:
         audio, start_ms, end_ms, uid = item
-        engine = final_engine if kind == "final" else partial_engine
-        if engine is None:
-            return
         pcm = resample_to_16k(audio.astype(np.float32) / 32768.0, self.sample_rate)
         try:
-            text, confidence = await run_transcribe(engine, pcm, self.language, kind == "partial")
-        except Exception:
-            log.exception("transcription failed")
-            try:
-                await self.websocket.send(
-                    json.dumps({"type": "error", "message": "transcription failed"})
-                )
-            except websockets.ConnectionClosed:
-                pass
+            text, confidence = await run_transcribe(kind, pcm, self.language)
+        except Exception as error:
+            # A backend hiccup drops this one segment, not the connection.
+            log.warning("transcription failed (%s): %s", kind, error)
             return
         if not text:
             return
@@ -424,7 +324,7 @@ async def handle_connection(websocket):
                     await session.aclose()
                 session = Session(websocket, sample_rate, language)
                 await websocket.send(
-                    json.dumps({"type": "ready", "model": final_engine.name, "device": DEVICE})
+                    json.dumps({"type": "ready", "model": "whisper+qwen", "device": "cuda"})
                 )
             elif control.get("type") == "stop":
                 if session is not None:
@@ -447,19 +347,12 @@ async def health_check(connection, request):
 
 
 async def main():
-    log.info("loading final engine %s", final_engine.name)
-    final_engine.load()
-    if partial_engine is not None and partial_engine is not final_engine:
-        log.info("loading partial engine %s", partial_engine.name)
-        partial_engine.load()
-    log.info("engine(s) loaded")
-
-    # Warm up CUDA kernels so the first real segment is not slow.
-    final_engine.transcribe(np.zeros(16000, dtype=np.float32), "ko", False)
-    if partial_engine is not None and partial_engine is not final_engine:
-        partial_engine.transcribe(np.zeros(16000, dtype=np.float32), "ko", True)
-    log.info("engine(s) warmed up")
-
+    log.info(
+        "orchestrator up: partials=%s whisper=%s qwen=%s",
+        PARTIALS_ENABLED,
+        WHISPER_URL,
+        QWEN_URL,
+    )
     async with websockets.serve(
         handle_connection,
         "0.0.0.0",

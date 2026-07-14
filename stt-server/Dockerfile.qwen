@@ -1,0 +1,24 @@
+# Qwen3-ASR backend (torch, CUDA 13). Isolated from ctranslate2 so torch uses
+# its own CUDA-13 cuDNN — no LD_LIBRARY_PATH override and no CUDA-12 cuDNN here,
+# which is what corrupted memory when both stacks shared one process.
+FROM python:3.12-slim
+
+WORKDIR /app
+
+COPY requirements-qwen.txt .
+RUN pip install --no-cache-dir -r requirements-qwen.txt
+
+# triton (used by qwen-asr's torch.compile path) builds small C stubs at
+# runtime and needs a C compiler in the image.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends gcc libc6-dev \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY engines.py backend.py .
+
+ENV STT_BACKEND=qwen
+ENV STT_BACKEND_PORT=8767
+
+EXPOSE 8767
+
+CMD ["python", "backend.py"]
