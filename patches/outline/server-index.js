@@ -230,10 +230,10 @@ async function start(_id, disconnect) {
 <body>
   <div class="card">
     <h1>Outline 앱으로 로그인</h1>
-    <p id="status">데스크톱 앱을 여는 중입니다…<br />앱이 없으면 잠시 후 브라우저로 로그인합니다.</p>
+    <p id="status">데스크톱 앱을 여는 중입니다…<br />앱이 자동으로 열리지 않으면 아래 <b>앱으로 열기</b>를 눌러 주세요.</p>
     <a class="btn primary" id="app" href="#">앱으로 열기</a>
-    <a class="btn secondary" id="web" href="#">브라우저로 로그인</a>
-    <p class="muted">앱이 자동으로 열리지 않으면 위 버튼을 눌러 주세요.</p>
+    <a class="btn secondary" id="web" href="#">앱이 없어요 · 브라우저로 로그인</a>
+    <p class="muted">Chrome은 처음 한 번 "앱으로 열기"를 눌러 확인창에서 허용해야 합니다.</p>
   </div>
   <script nonce="${nonce}">
     (function(){
@@ -241,13 +241,14 @@ async function start(_id, disconnect) {
       var deep = ${deepLinkJson};
       document.getElementById('app').setAttribute('href', deep);
       document.getElementById('web').setAttribute('href', callback);
-      var opened = false;
-      function markOpened(){ opened = true; }
-      document.addEventListener('visibilitychange', function(){ if (document.hidden) { markOpened(); } });
-      window.addEventListener('blur', markOpened);
-      window.addEventListener('pagehide', markOpened);
+      // Try to auto-open the desktop app. Browsers that allow programmatic
+      // navigation to a custom scheme (e.g. Windows, some Linux browsers) will
+      // launch the app immediately. Chrome blocks this without a user gesture,
+      // so the user taps "앱으로 열기" below. We intentionally do NOT auto-fall
+      // back to the browser on a timer — a short timeout races the app-open
+      // confirmation dialog and logs the user into the browser by mistake.
+      // Instead the user explicitly chooses via the two buttons.
       try { window.location.href = deep; } catch (e) {}
-      setTimeout(function(){ if (!opened) { window.location.href = callback; } }, 2500);
     })();
   </script>
 </body>

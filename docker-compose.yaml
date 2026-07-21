@@ -2,16 +2,20 @@ name: outline-selfhost
 
 services:
   outline:
-    image: ${OUTLINE_IMAGE:-docker.getoutline.com/outlinewiki/outline:latest}
+    # Custom image built from the forked source at ../outline-fork. The runtime
+    # patches formerly bind-mounted from ./patches/outline (server-index.js,
+    # email-auth.js, Login.*.js) are now folded into that source, alongside the
+    # native Calendar feature — so no bind-mounts and no official image.
+    image: ${OUTLINE_IMAGE:-outline-selfhost/outline:calendar}
+    build:
+      context: ../outline-fork
+      dockerfile: Dockerfile.selfhost
     env_file:
       - ./outline.env
     expose:
       - "3000"
     volumes:
       - outline_data:/var/lib/outline/data
-      - ./patches/outline/server-index.js:/opt/outline/build/server/index.js:ro
-      - ./patches/outline/email-auth.js:/opt/outline/build/plugins/email/server/auth/email.js:ro
-      - ./patches/outline/Login.DXnfQebr.js:/opt/outline/build/app/assets/Login.DXnfQebr.js:ro
     depends_on:
       outline-db:
         condition: service_healthy
@@ -74,11 +78,13 @@ services:
       STT_PARTIAL_INTERVAL_MS: ${STT_PARTIAL_INTERVAL_MS:-900}
       STT_WHISPER_URL: http://stt-whisper:8766/transcribe
       STT_QWEN_URL: http://stt-qwen:8767/transcribe
+      STT_DIARIZE_URL: http://stt-diarize:8768
     expose:
       - "8765"
     depends_on:
       - stt-whisper
       - stt-qwen
+      - stt-diarize
     restart: unless-stopped
 
   # Fast interim engine (faster-whisper / ctranslate2, CUDA 12), isolated process.
@@ -94,6 +100,29 @@ services:
       - stt_models:/root/.cache/huggingface
     expose:
       - "8766"
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    restart: unless-stopped
+
+  # Speaker diarization (pyannote.audio / torch), isolated process. Splits the
+  # system-audio channel ("상대") into per-speaker labels (화자 N).
+  stt-diarize:
+    build:
+      context: ./stt-server
+      dockerfile: Dockerfile.diarize
+    environment:
+      HF_TOKEN: ${HF_TOKEN}
+      HUGGINGFACE_HUB_TOKEN: ${HF_TOKEN}
+      DIARIZE_PIPELINE: ${DIARIZE_PIPELINE:-pyannote/speaker-diarization-3.1}
+    volumes:
+      - stt_models:/root/.cache/huggingface
+    expose:
+      - "8768"
     deploy:
       resources:
         reservations:
