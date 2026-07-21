@@ -1,0 +1,14 @@
+# Engine-free orchestrator: client WebSocket + VAD, routes to the HTTP backends.
+# No CUDA / torch / ctranslate2, so it stays small and does not crash on GPU faults.
+FROM python:3.12-slim
+
+WORKDIR /app
+
+COPY requirements-orchestrator.txt .
+RUN pip install --no-cache-dir -r requirements-orchestrator.txt
+
+COPY app.py .
+
+EXPOSE 8765
+
+CMD ["python", "app.py"]

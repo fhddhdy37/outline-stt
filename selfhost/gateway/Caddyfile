@@ -1,0 +1,33 @@
+{$CADDY_SITE_ADDRESS::80} {
+	log {
+		output stdout
+		format json
+	}
+	encode zstd gzip
+
+	# ------------------------------------------------------------------
+	# Custom API routes — the single place where service endpoints are
+	# defined. The Electron client mirrors these paths in
+	# outline-electron-client/src/shared/endpoints.ts. Add new services
+	# (e.g. /summarize) as additional handle blocks here.
+	# ------------------------------------------------------------------
+
+	# /stt: realtime meeting transcription WebSocket (./stt-server)
+	handle /stt* {
+		reverse_proxy stt:8765
+	}
+
+	# Everything else: the Outline wiki itself.
+	handle {
+		reverse_proxy outline:3000 {
+			header_up X-Forwarded-Host {host}
+			# Public TLS is terminated by the external nginx gateway, then proxied
+			# to this server over the VPN as plain HTTP.
+			header_up X-Forwarded-Proto https
+			# Allow the same local stack to be opened through LAN IP, Tailscale IP,
+			# or a temporary hostname. Outline otherwise emits CSP for only URL.
+			header_down -Content-Security-Policy
+			header_down -Timing-Allow-Origin
+		}
+	}
+}

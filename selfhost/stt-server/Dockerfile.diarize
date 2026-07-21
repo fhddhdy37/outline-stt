@@ -1,0 +1,21 @@
+# Speaker-diarization backend (pyannote.audio, torch). Isolated process — the
+# only ML runtime here is torch, so its cuDNN is the single one loaded.
+FROM python:3.12-slim
+
+WORKDIR /app
+
+# libsndfile/ffmpeg for torchaudio I/O.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends libsndfile1 ffmpeg \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY requirements-diarize.txt .
+RUN pip install --no-cache-dir -r requirements-diarize.txt
+
+COPY diarize_backend.py .
+
+ENV STT_BACKEND_PORT=8768
+
+EXPOSE 8768
+
+CMD ["python", "diarize_backend.py"]
