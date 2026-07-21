@@ -2,13 +2,14 @@ name: outline-selfhost
 
 services:
   outline:
-    # Custom image built from the forked source at ../outline-fork. The runtime
+    # Custom image built from the forked Outline source at the repo root (this
+    # compose file lives in selfhost/, so the build context is `..`). The runtime
     # patches formerly bind-mounted from ./patches/outline (server-index.js,
     # email-auth.js, Login.*.js) are now folded into that source, alongside the
     # native Calendar feature — so no bind-mounts and no official image.
     image: ${OUTLINE_IMAGE:-outline-selfhost/outline:calendar}
     build:
-      context: ../outline-fork
+      context: ..
       dockerfile: Dockerfile.selfhost
     env_file:
       - ./outline.env
