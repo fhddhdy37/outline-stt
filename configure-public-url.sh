@@ -8,7 +8,7 @@ URL_VALUE="${1:-}"
 usage() {
   cat <<'EOU'
 Usage:
-  ./configure-public-url.sh http://100.111.42.33:8081
+  ./configure-public-url.sh http://SERVER_IP:8081
   ./configure-public-url.sh https://wiki.example.com
 
 The URL must be the exact address users open in their browser.

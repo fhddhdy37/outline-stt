@@ -5,19 +5,19 @@ Outline만 단독으로 띄우는 Docker Compose 스택입니다. 구성은 Outl
 ## 실행
 
 ```bash
-cd /workspace/junkwon/playground/lab-plane/outline-selfhost
+cd outline-selfhost
 docker compose --env-file outline.env up -d
 ```
 
-현재 원본 서버 주소:
+서버 주소 예시 (실제 값은 git에 올리지 않는 `.env` / `outline.env`에 설정합니다):
 
-- Public URL: https://tukadlab.ignorelist.com
-- Outline VPN origin: http://100.111.42.33:8081
-- Outline LAN origin: http://172.30.1.23:8081
-- Mailpit LAN: http://172.30.1.23:8026
-- Mailpit Tailscale: http://100.111.42.33:8026
+- Public URL: `https://wiki.example.com` (`.env`의 `GATEWAY_DOMAIN`)
+- Outline VPN origin: `http://SERVER_IP:8081` (`.env`의 `UPSTREAM_ORIGIN`)
+- Outline LAN origin: `http://LAN_IP:8081`
+- Mailpit LAN: `http://LAN_IP:8026`
+- Mailpit Tailscale: `http://SERVER_IP:8026`
 
-`outline.env`의 `URL`은 이메일 링크와 콜백의 기준 주소입니다. 현재는 외부 게이트웨이 PC의 nginx가 `https://tukadlab.ignorelist.com` 요청을 받고, VPN을 통해 이 서버의 `http://100.111.42.33:8081`로 프록시하는 구조입니다. Gateway는 LAN IP와 Tailscale IP처럼 임시 주소 여러 개로 앱을 열 수 있도록 CSP를 제거합니다. 운영 도메인으로 고정할 때는 아래처럼 바꾸면 됩니다.
+`outline.env`의 `URL`은 이메일 링크와 콜백의 기준 주소입니다. 외부 게이트웨이 PC의 nginx가 공개 도메인(`GATEWAY_DOMAIN`) 요청을 받고, VPN을 통해 이 서버의 origin(`UPSTREAM_ORIGIN`)으로 프록시하는 구조입니다. Gateway는 LAN IP와 Tailscale IP처럼 임시 주소 여러 개로 앱을 열 수 있도록 CSP를 제거합니다. 운영 도메인으로 고정할 때는 아래처럼 바꾸면 됩니다.
 
 ```bash
 ./configure-public-url.sh http://SERVER_IP_OR_DOMAIN:8081
@@ -31,18 +31,23 @@ docker compose --env-file outline.env up -d
 
 ## 외부 게이트웨이 nginx
 
-도메인 `tukadlab.ignorelist.com`은 외부 게이트웨이 PC의 공인 IP를 바라보게 둡니다. 게이트웨이 PC가 Tailscale 같은 VPN으로 이 서버 PC에 접근할 수 있어야 하며, 이 서버 PC의 VPN 원본 주소는 `http://100.111.42.33:8081`입니다.
+도메인 `wiki.example.com`은 외부 게이트웨이 PC의 공인 IP를 바라보게 둡니다. 게이트웨이 PC가 Tailscale 같은 VPN으로 이 서버 PC에 접근할 수 있어야 하며, 이 서버 PC의 VPN 원본 주소는 `http://SERVER_IP:8081`입니다.
 
-게이트웨이 PC의 nginx 예시 설정은 두 단계로 나뉩니다.
+게이트웨이 PC의 nginx 설정은 도메인·origin을 뺀 템플릿으로 커밋되어 있고, `.env`의 `GATEWAY_DOMAIN`과 `UPSTREAM_ORIGIN`을 채운 뒤 `gateway/render.sh`로 실제 conf를 생성합니다(생성물은 git에 올라가지 않음).
 
-- `gateway/nginx-tukadlab.bootstrap.conf`: 인증서 발급 전 HTTP 확인용
-- `gateway/nginx-tukadlab.conf`: 인증서 발급 후 최종 HTTPS 프록시용
+- `gateway/nginx-gateway.bootstrap.conf.template`: 인증서 발급 전 HTTP 확인용
+- `gateway/nginx-gateway.conf.template`: 인증서 발급 후 최종 HTTPS 프록시용
+
+```bash
+# .env 에 GATEWAY_DOMAIN / UPSTREAM_ORIGIN 을 채운 뒤
+./gateway/render.sh   # → gateway/nginx-gateway.conf, gateway/nginx-gateway.bootstrap.conf 생성
+```
 
 게이트웨이 PC에서 먼저 원본 연결을 확인합니다.
 
 ```bash
-curl -I http://100.111.42.33:8081/_health
-curl -I -H 'Host: tukadlab.ignorelist.com' http://100.111.42.33:8081/_health
+curl -I http://SERVER_IP:8081/_health
+curl -I -H 'Host: wiki.example.com' http://SERVER_IP:8081/_health
 ```
 
 일반적인 Ubuntu nginx라면 아래 순서로 설정합니다.
@@ -50,11 +55,11 @@ curl -I -H 'Host: tukadlab.ignorelist.com' http://100.111.42.33:8081/_health
 ```bash
 sudo apt install -y nginx certbot
 sudo mkdir -p /var/www/certbot
-sudo cp gateway/nginx-tukadlab.bootstrap.conf /etc/nginx/conf.d/tukadlab.conf
+sudo cp gateway/nginx-gateway.bootstrap.conf /etc/nginx/conf.d/outline-gateway.conf
 sudo nginx -t
 sudo systemctl reload nginx
-sudo certbot certonly --webroot -w /var/www/certbot -d tukadlab.ignorelist.com
-sudo cp gateway/nginx-tukadlab.conf /etc/nginx/conf.d/tukadlab.conf
+sudo certbot certonly --webroot -w /var/www/certbot -d wiki.example.com
+sudo cp gateway/nginx-gateway.conf /etc/nginx/conf.d/outline-gateway.conf
 sudo nginx -t
 sudo systemctl reload nginx
 ```
@@ -87,7 +92,7 @@ Google 계정에 2단계 인증을 켠 뒤 앱 비밀번호를 만듭니다. 일
 서버에서 대신 보낼 때는 토큰이 요청 IP에 묶이므로 노트북 IP를 두 번째 인자로 넘깁니다.
 
 ```bash
-./send-test-login-email.sh your.email@gmail.com 100.99.187.123
+./send-test-login-email.sh your.email@gmail.com CLIENT_IP
 ```
 
 앱 비밀번호의 공백은 스크립트가 제거합니다.
@@ -116,7 +121,7 @@ SendGrid에서 Mail 권한이 있는 API key를 만들고, 인증된 발신자 �
 학교 메일 클라이언트에서 Outline 기본 템플릿이 빈 화면처럼 보이면 단순 본문 링크 메일을 보낼 수 있습니다. 두 번째 인자는 링크를 열 노트북의 Tailscale/LAN IP입니다.
 
 ```bash
-./send-plain-login-link.sh fhddhdy37@tukorea.ac.kr 100.99.187.123
+./send-plain-login-link.sh you@example.com CLIENT_IP
 ```
 
 ## 자동 로그인 메일
@@ -148,10 +153,10 @@ Outline 공식 Google auth 문서 기준으로 Google OAuth provider는 Google W
 2. OAuth consent screen을 설정합니다. Workspace라면 Internal을 선택합니다.
 3. Credentials에서 OAuth Client ID를 만들고 Application type은 Web application으로 선택합니다.
 4. Authorized JavaScript origins에 Outline 공개 URL을 넣습니다.
-   - `http://100.111.42.33:8081`
+   - `http://SERVER_IP:8081`
    - 운영 도메인 사용 시 `https://wiki.example.com`
 5. Authorized redirect URIs에 callback URL을 넣습니다.
-   - `http://100.111.42.33:8081/auth/google.callback`
+   - `http://SERVER_IP:8081/auth/google.callback`
    - 운영 도메인 사용 시 `https://wiki.example.com/auth/google.callback`
 6. 발급된 값을 `outline.env`에 넣고 재시작합니다.
 
@@ -168,7 +173,7 @@ Google Workspace가 아니라면 Google OAuth 대신 이메일 로그인, SendGr
 
 ## 회의 전사(STT) 서비스
 
-Electron 클라이언트의 회의 녹음 전사를 위해 `stt` 서비스(GPU)가 스택에 포함되어 있습니다. 소스는 `./stt-server/`이고, 내부 Caddy가 `/stt` 경로(WebSocket)를 `stt:8765`로 라우팅합니다. 외부 nginx는 `location /` 전체를 프록시하므로 별도 설정 없이 `wss://tukadlab.ignorelist.com/stt`로 접근됩니다.
+Electron 클라이언트의 회의 녹음 전사를 위해 `stt` 서비스(GPU)가 스택에 포함되어 있습니다. 소스는 `./stt-server/`이고, 내부 Caddy가 `/stt` 경로(WebSocket)를 `stt:8765`로 라우팅합니다. 외부 nginx는 `location /` 전체를 프록시하므로 별도 설정 없이 `wss://wiki.example.com/stt`로 접근됩니다.
 
 커스텀 API 라우트는 `gateway/Caddyfile`의 커스텀 API 라우트 섹션 한 곳에서 관리합니다. 새 서비스(예: 회의 요약)를 추가할 때는 그 섹션에 handle 블록을 추가하고, 클라이언트의 `outline-electron-client/src/shared/endpoints.ts`에 같은 경로를 등록하면 됩니다.
 
