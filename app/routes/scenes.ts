@@ -6,6 +6,7 @@ import { createLazyComponent as lazy } from "~/components/LazyLoad";
  * scene's chunk without importing the routes themselves.
  */
 export const Archive = lazy(() => import("~/scenes/Archive"));
+export const Calendar = lazy(() => import("~/scenes/Calendar"));
 export const Collection = lazy(() => import("~/scenes/Collection"));
 export const Document = lazy(() => import("~/scenes/Document"));
 export const Drafts = lazy(() => import("~/scenes/Drafts"));

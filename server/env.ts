@@ -482,6 +482,32 @@ export class Environment {
   @IsOptional()
   public DROPBOX_APP_KEY = this.toOptionalString(environment.DROPBOX_APP_KEY);
 
+  /** GitHub App identifier used to aggregate home screen activity. */
+  @IsNumber()
+  @IsOptional()
+  public GITHUB_ACTIVITY_APP_ID = this.toOptionalNumber(
+    environment.GITHUB_ACTIVITY_APP_ID
+  );
+
+  /** Installation identifier for the GitHub organization being aggregated. */
+  @IsNumber()
+  @IsOptional()
+  public GITHUB_ACTIVITY_INSTALLATION_ID = this.toOptionalNumber(
+    environment.GITHUB_ACTIVITY_INSTALLATION_ID
+  );
+
+  /** Login of the GitHub organization being aggregated. */
+  @IsOptional()
+  public GITHUB_ACTIVITY_ORGANIZATION = this.toOptionalString(
+    environment.GITHUB_ACTIVITY_ORGANIZATION
+  );
+
+  /** GitHub App private key. Prefer GITHUB_ACTIVITY_PRIVATE_KEY_FILE. */
+  @IsOptional()
+  public GITHUB_ACTIVITY_PRIVATE_KEY = this.toOptionalString(
+    environment.GITHUB_ACTIVITY_PRIVATE_KEY
+  );
+
   /**
    * Sentry DSN for capturing errors and frontend performance.
    */

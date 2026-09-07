@@ -282,7 +282,7 @@ function Login({ children, onBack }: Props) {
             <>
               <Note>
                 <Trans
-                  defaults="Enter the sign-in code sent to the email <em>{{ emailLinkSentTo }}</em>"
+                  defaults="이메일 <em>{{ emailLinkSentTo }}</em>(으)로 보낸 로그인 코드를 입력하세요. 메일이 오지 않으면 스팸 메일함도 확인해 주세요"
                   values={{ emailLinkSentTo }}
                   components={{ em: <em /> }}
                 />
@@ -307,7 +307,7 @@ function Login({ children, onBack }: Props) {
             <>
               <Note>
                 <Trans
-                  defaults="A magic sign-in link has been sent to the email <em>{{ emailLinkSentTo }}</em> if an account exists."
+                  defaults="계정이 존재하면 이메일 <em>{{ emailLinkSentTo }}</em>(으)로 매직 로그인 링크를 보냈습니다. 메일이 오지 않으면 스팸 메일함도 확인해 주세요."
                   values={{ emailLinkSentTo }}
                   components={{ em: <em /> }}
                 />

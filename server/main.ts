@@ -1,4 +1,5 @@
 /* oxlint-disable @typescript-eslint/no-misused-promises */
+import crypto from "node:crypto";
 import http from "node:http";
 import https from "node:https";
 import type { AddressInfo } from "node:net";
@@ -93,6 +94,89 @@ export async function start(id: number, disconnect: () => void) {
     }
 
     ctx.body = "OK";
+  });
+
+  // Desktop-first login launcher. The sign-in email's button links here
+  // (see plugins/email/server/auth/email.ts) instead of straight to
+  // /auth/email.callback. This page first tries to open the Electron client
+  // through the `outline-electron://` deep link and, if the app is not
+  // installed (the tab never loses focus), falls back to the browser login.
+  // It does NOT consume the sign-in token — it only forwards it.
+  router.get("/desktop-login", async (ctx) => {
+    const token = typeof ctx.query.token === "string" ? ctx.query.token : "";
+    if (!token) {
+      ctx.redirect("/?notice=auth-error&description=Missing%20token");
+      return;
+    }
+
+    const base = String(env.URL).replace(/\/+$/, "");
+    // Always sign in as `client=web`: whether the callback ends up loading in
+    // the Electron client's webview or the plain browser, we only want the
+    // cookie-and-redirect-to-home flow. client=desktop would instead bounce
+    // through /desktop-redirect → outline:// (the official desktop app's
+    // custom protocol), which this wrapped webview does not use.
+    const callbackUrl =
+      base +
+      "/auth/email.callback?token=" +
+      encodeURIComponent(token) +
+      "&client=web";
+    const deepLink =
+      "outline-electron://auth?url=" + encodeURIComponent(callbackUrl);
+    const nonce = crypto.randomBytes(16).toString("base64");
+    const callbackJson = JSON.stringify(callbackUrl);
+    const deepLinkJson = JSON.stringify(deepLink);
+
+    ctx.type = "text/html";
+    // This inline-script page runs before the web service mounts, so the
+    // default helmet CSP (script-src 'self') applies — override it with a
+    // per-request nonce so our launcher script is allowed to run.
+    ctx.set(
+      "Content-Security-Policy",
+      `default-src 'self'; script-src 'nonce-${nonce}'; style-src 'unsafe-inline'; img-src 'self' data:; base-uri 'none'`
+    );
+    ctx.body = `<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Outline 로그인</title>
+<style>
+  body{font-family:Arial,Helvetica,sans-serif;background:#f6f6f7;color:#111;margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center}
+  .card{background:#fff;max-width:420px;width:90%;padding:32px;border-radius:12px;box-shadow:0 2px 14px rgba(0,0,0,.08);text-align:center;box-sizing:border-box}
+  h1{font-size:20px;margin:0 0 12px}
+  p{font-size:14px;line-height:1.6;color:#444;margin:0 0 8px}
+  .btn{display:block;width:100%;box-sizing:border-box;padding:12px 16px;margin-top:12px;border-radius:8px;font-weight:600;text-decoration:none;font-size:15px;border:1px solid #000}
+  .btn.primary{background:#000;color:#fff}
+  .btn.secondary{background:#fff;color:#000}
+  .muted{font-size:12px;color:#999;margin-top:18px}
+</style>
+</head>
+<body>
+  <div class="card">
+    <h1>Outline 앱으로 로그인</h1>
+    <p id="status">데스크톱 앱을 여는 중입니다…<br />앱이 자동으로 열리지 않으면 아래 <b>앱으로 열기</b>를 눌러 주세요.</p>
+    <a class="btn primary" id="app" href="#">앱으로 열기</a>
+    <a class="btn secondary" id="web" href="#">앱이 없어요 · 브라우저로 로그인</a>
+    <p class="muted">Chrome은 처음 한 번 "앱으로 열기"를 눌러 확인창에서 허용해야 합니다.</p>
+  </div>
+  <script nonce="${nonce}">
+    (function(){
+      var callback = ${callbackJson};
+      var deep = ${deepLinkJson};
+      document.getElementById('app').setAttribute('href', deep);
+      document.getElementById('web').setAttribute('href', callback);
+      // Try to auto-open the desktop app. Browsers that allow programmatic
+      // navigation to a custom scheme (e.g. Windows, some Linux browsers) will
+      // launch the app immediately. Chrome blocks this without a user gesture,
+      // so the user taps "앱으로 열기" below. We intentionally do NOT auto-fall
+      // back to the browser on a timer — a short timeout races the app-open
+      // confirmation dialog and logs the user into the browser by mistake.
+      // Instead the user explicitly chooses via the two buttons.
+      try { window.location.href = deep; } catch (e) {}
+    })();
+  </script>
+</body>
+</html>`;
   });
 
   app.use(router.routes());

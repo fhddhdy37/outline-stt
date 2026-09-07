@@ -7,6 +7,7 @@ import { s } from "@shared/styles";
 import { Action } from "~/components/Actions";
 import Empty from "~/components/Empty";
 import Heading from "~/components/Heading";
+import { GitHubActivity } from "~/components/GitHubActivity";
 import InputSearchPage from "~/components/InputSearchPage";
 import LanguagePrompt from "~/components/LanguagePrompt";
 import PaginatedDocumentList from "~/components/PaginatedDocumentList";
@@ -79,6 +80,7 @@ function Home() {
         {!ui.languagePromptDismissed && <LanguagePrompt key="language" />}
       </ResizingHeightContainer>
       <Heading>{t("Home")}</Heading>
+      <GitHubActivity />
       <PinnedDocuments
         pins={pins}
         placeholderCount={count}

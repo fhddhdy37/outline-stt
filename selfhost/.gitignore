@@ -1,0 +1,12 @@
+outline.env
+backups/
+__pycache__/
+*.pyc
+.env
+
+# Rendered gateway configs (generated from *.template by gateway/render.sh)
+gateway/nginx-gateway.conf
+gateway/nginx-gateway.bootstrap.conf
+
+# Agent working directory (local-only notes/docs, not part of the repo)
+.agent/

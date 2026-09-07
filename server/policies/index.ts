@@ -5,6 +5,7 @@ export * from "./cancan";
 import "./apiKey";
 import "./attachment";
 import "./authenticationProvider";
+import "./calendarEvent";
 import "./collection";
 import "./comment";
 import "./document";

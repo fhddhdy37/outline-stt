@@ -22,6 +22,7 @@ import {
   DoneIcon,
   EmbedIcon,
   CollapseIcon,
+  TableOfContentsIcon,
 } from "outline-icons";
 import * as React from "react";
 import styled from "styled-components";
@@ -181,6 +182,12 @@ export default function blockMenuItems(
       icon: <PageBreakIcon />,
       keywords: "pagebreak print line",
       attrs: { markup: "***" },
+    },
+    {
+      name: "table_of_contents",
+      title: t("Table of contents"),
+      icon: <TableOfContentsIcon />,
+      keywords: "toc contents table of contents 목차",
     },
     {
       // Inserts a date mention for today. Supersedes the deprecated "Current

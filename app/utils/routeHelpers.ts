@@ -26,6 +26,15 @@ export function logoutPath() {
 }
 
 /**
+ * Returns the path to the calendar screen.
+ *
+ * @returns the calendar path.
+ */
+export function calendarPath(): string {
+  return "/calendar";
+}
+
+/**
  * Returns the path to the drafts screen.
  *
  * @returns the drafts path.

@@ -18,6 +18,7 @@ import lazy from "~/utils/lazyWithRetry";
 import * as Scenes from "./scenes";
 import {
   archivePath,
+  calendarPath,
   draftsPath,
   homePath,
   searchPath,
@@ -91,6 +92,11 @@ function AuthenticatedRoutes() {
               <Route
                 path={`${homePath()}/:tab?`}
                 component={Scenes.Home.Component}
+              />
+              <Route
+                exact
+                path={calendarPath()}
+                component={Scenes.Calendar.Component}
               />
               <Redirect from="/dashboard" to={homePath()} />
               <Redirect exact from="/starred" to={homePath()} />

@@ -1,6 +1,7 @@
 import { escape } from "es-toolkit/compat";
 import type { Context } from "koa";
 import { addMissingUrlPort } from "@shared/utils/urls";
+import env from "@server/env";
 
 /**
  * Performs a redirect on the browser so that the user's auth cookies are
@@ -21,7 +22,8 @@ export function redirectOnClient(
   if (method === "POST") {
     // For POST method, create a form that auto-submits
     const urlObj = new URL(url);
-    const formAction = `${urlObj.origin}${urlObj.pathname}`;
+    const configuredUrl = new URL(env.URL);
+    const formAction = configuredUrl.origin + urlObj.pathname;
     const searchParams = urlObj.searchParams;
 
     let formFields = "";

@@ -1,5 +1,5 @@
 import { observer } from "mobx-react";
-import { SearchIcon, HomeIcon, SidebarIcon } from "outline-icons";
+import { SearchIcon, HomeIcon, SidebarIcon, CalendarIcon } from "outline-icons";
 import { useEffect, useState, useCallback, useRef } from "react";
 import {
   DragActiveProvider,
@@ -19,7 +19,7 @@ import usePolicy from "~/hooks/usePolicy";
 import useStores from "~/hooks/useStores";
 import TeamMenu from "~/menus/TeamMenu";
 import * as Scenes from "~/routes/scenes";
-import { homePath, searchPath } from "~/utils/routeHelpers";
+import { calendarPath, homePath, searchPath } from "~/utils/routeHelpers";
 import TeamLogo from "../TeamLogo";
 import Tooltip from "../Tooltip";
 import Sidebar from "./Sidebar";
@@ -135,6 +135,11 @@ function AppSidebar() {
               exact={false}
               onClick={handleSearchClick}
               onClickIntent={Scenes.Search.preload}
+            />
+            <SidebarLink
+              to={calendarPath()}
+              icon={<CalendarIcon />}
+              label={t("Calendar")}
             />
             {can.createDocument && <DraftsLink />}
           </Section>
