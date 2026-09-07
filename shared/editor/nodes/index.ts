@@ -41,6 +41,7 @@ import Table from "./Table";
 import TableCell from "./TableCell";
 import TableHeader from "./TableHeader";
 import TableRow from "./TableRow";
+import { TableOfContents } from "./TableOfContents";
 import Text from "./Text";
 import ToggleBlock from "./ToggleBlock";
 
@@ -118,6 +119,7 @@ export const richExtensions: Nodes = [
   Math,
   MathBlock,
   Mention,
+  TableOfContents,
   ToggleBlock,
   // Container type nodes should be last so that key handlers are registered for content inside
   // the container nodes first.
