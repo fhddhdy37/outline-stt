@@ -2,12 +2,12 @@ name: outline-selfhost
 
 services:
   outline:
-    # Official Outline image. The self-host runtime patches (login auto-provision,
-    # desktop-first login, Korean strings) are applied as read-only bind-mounts
-    # over the built assets. The Calendar feature and its custom fork build are
-    # DEFERRED — that source still lives at the repo root / feature branch and can
-    # be re-enabled later by switching back to `build: ..` + Dockerfile.selfhost.
-    image: ${OUTLINE_IMAGE:-docker.getoutline.com/outlinewiki/outline:latest}
+    # Local fork image built from the repository root. Runtime patches for login
+    # auto-provisioning and email authentication remain mounted below.
+    build:
+      context: ..
+      dockerfile: Dockerfile.selfhost
+    image: ${OUTLINE_IMAGE:-outline-stt-local:toc}
     env_file:
       - ./outline.env
     environment:
@@ -59,7 +59,8 @@ services:
     volumes:
       - outline_pgdata:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      test:
+        ["CMD-SHELL", 'pg_isready -U "$${POSTGRES_USER}" -d "$${POSTGRES_DB}"']
       interval: 10s
       timeout: 5s
       retries: 10
