@@ -101,13 +101,13 @@ services:
       STT_PARTIAL_INTERVAL_MS: ${STT_PARTIAL_INTERVAL_MS:-900}
       STT_WHISPER_URL: http://stt-whisper:8766/transcribe
       STT_QWEN_URL: http://stt-qwen:8767/transcribe
-      # Speaker diarization is deferred; leaving STT_DIARIZE_URL unset makes the
-      # orchestrator skip diarization (DIARIZE_ENABLED = bool(STT_DIARIZE_URL)).
+      STT_DIARIZE_URL: http://stt-diarize:8768
     expose:
       - "8765"
     depends_on:
       - stt-whisper
       - stt-qwen
+      - stt-diarize
     restart: unless-stopped
 
   # Fast interim engine (faster-whisper / ctranslate2, CUDA 12), isolated process.
@@ -123,6 +123,33 @@ services:
       - stt_models:/root/.cache/huggingface
     expose:
       - "8766"
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    restart: unless-stopped
+
+  # Speaker diarization (pyannote.audio / torch), isolated process. Splits the
+  # system-audio channel ("상대") into per-speaker labels (화자 N).
+  stt-diarize:
+    build:
+      context: ./stt-server
+      dockerfile: Dockerfile.diarize
+    # HF_TOKEN (for the gated pyannote models) lives in .env, but the stack
+    # launches with `--env-file outline.env`, which replaces .env for compose
+    # interpolation — so ${HF_TOKEN} would be blank here. Inject it into the
+    # container directly via env_file, keeping the token scoped to .env.
+    env_file:
+      - ./.env
+    environment:
+      DIARIZE_PIPELINE: ${DIARIZE_PIPELINE:-pyannote/speaker-diarization-3.1}
+    volumes:
+      - stt_models:/root/.cache/huggingface
+    expose:
+      - "8768"
     deploy:
       resources:
         reservations:
