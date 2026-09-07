@@ -10,14 +10,22 @@ services:
     image: ${OUTLINE_IMAGE:-docker.getoutline.com/outlinewiki/outline:latest}
     env_file:
       - ./outline.env
+    environment:
+      GITHUB_ACTIVITY_APP_ID: ${GITHUB_ACTIVITY_APP_ID:-4847858}
+      GITHUB_ACTIVITY_INSTALLATION_ID: ${GITHUB_ACTIVITY_INSTALLATION_ID:-159446471}
+      GITHUB_ACTIVITY_ORGANIZATION: ${GITHUB_ACTIVITY_ORGANIZATION:-TUK-AD-Lab}
+      GITHUB_ACTIVITY_PRIVATE_KEY_FILE: /run/github-activity/grassing-ad-lab.pem
     expose:
       - "3000"
     volumes:
       - outline_data:/var/lib/outline/data
+      - github_activity_secret:/run/github-activity:ro
       - ./patches/outline/server-index.js:/opt/outline/build/server/index.js:ro
       - ./patches/outline/email-auth.js:/opt/outline/build/plugins/email/server/auth/email.js:ro
       - ./patches/outline/Login.DXnfQebr.js:/opt/outline/build/app/assets/Login.DXnfQebr.js:ro
     depends_on:
+      github-activity-secret-init:
+        condition: service_completed_successfully
       outline-db:
         condition: service_healthy
       outline-redis:
@@ -25,6 +33,20 @@ services:
       outline-mailpit:
         condition: service_started
     restart: unless-stopped
+
+  github-activity-secret-init:
+    image: ${OUTLINE_IMAGE:-outline-stt-local:toc}
+    user: "0:0"
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - >-
+        install -m 0400 -o 1001 -g 1001
+        /source/grassing-ad-lab.pem
+        /target/grassing-ad-lab.pem
+    volumes:
+      - ../secret/grassing-ad-lab.pem:/source/grassing-ad-lab.pem:ro
+      - github_activity_secret:/target
+    restart: "no"
 
   outline-db:
     image: ${POSTGRES_IMAGE:-postgres:16-alpine}
@@ -157,3 +179,4 @@ volumes:
   stt_models:
   caddy_data:
   caddy_config:
+  github_activity_secret:
